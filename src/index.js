@@ -177,10 +177,10 @@ export function parsePlayback({ data }) {
   return { url: format.url, mimeType: format.mimeType.split(";")[0],
     durationMs: Number.isSafeInteger(ms) ? ms : null, canDownload: true, expiresAt: expiresAt(format.url) };
 }
-// Patched by cedrickfavour2000-source (v4.0.3, 2026-12-22): try several InnerTube clients
+// Patched by cedrickfavour2000-source (v4.0.4, 2026-12-22): try several InnerTube clients
 // with visitorData, keep going on any non-OK status, and report every client's answer.
 const PLAYER_CLIENTS = [
-  { label: "VISIONOS", ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15", id: 101,
+  { label: "VISIONOS", directOk: true, ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15", id: 101,
     client: { clientName: "VISIONOS", clientVersion: "1.02", deviceMake: "Apple", deviceModel: "RealityDevice17,1", osName: "visionOS", osVersion: "26.5.23O471" } },
   { label: "ANDROID_VR", ua: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", id: 28,
     client: { clientName: "ANDROID_VR", clientVersion: "1.65.10", deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32, osName: "Android", osVersion: "12L" } },
@@ -246,18 +246,25 @@ async function counterparts(itemId) {
     return [...found].slice(0, 2);
   } catch (_) { return []; }
 }
+// googlevideo refuses direct URLs from ANDROID_VR/IOS/ANDROID/MWEB without a PO token
+// (and the plugin API cannot pass the client's User-Agent to the player). So: VISIONOS direct
+// URLs (no PO token per yt-dlp), then any HLS manifest, then other direct URLs as a last resort.
 async function tryAll(itemId, parse, notes) {
   let visitor = null; try { visitor = await visitorData(); } catch (_) {}
-  let hls = null;
+  let hls = null, lastResort = null;
   for (const entry of PLAYER_CLIENTS) {
     let data = null;
     try { data = await fetchPlayer(itemId, entry, visitor); } catch (error) { notes.push(`${entry.label}: ${shortReason(null, error)}`); continue; }
-    try { return { result: parse(data) }; } catch (_) {
-      notes.push(`${entry.label}: ${shortReason(data)}`);
-      if (!hls) hls = hlsFallback(data);
-    }
+    let direct = null;
+    try { direct = parse(data); } catch (_) {}
+    if (direct && entry.directOk) return { result: direct };
+    const h = hlsFallback(data);
+    if (h && !hls) hls = h;
+    if (direct && !lastResort) lastResort = direct;
+    notes.push(`${entry.label}: ${direct ? "direct (needs PO token)" : ""}${h ? (direct ? "+" : "") + "HLS" : ""}${!direct && !h ? shortReason(data) : ""}`);
+    if (hls) return { result: hls };
   }
-  return { hls };
+  return { hls: lastResort };
 }
 async function resolveWithFallback(itemId, parse, { music = false } = {}) {
   const notes = [];
@@ -272,7 +279,7 @@ async function resolveWithFallback(itemId, parse, { music = false } = {}) {
       if (o.hls) return o.hls;
     }
   }
-  fail("unsupported", `YouTube blocked playback [v4.0.3] ${notes.join(" | ")}`.slice(0, 900));
+  fail("unsupported", `YouTube blocked playback [v4.0.4] ${notes.join(" | ")}`.slice(0, 900));
 }
 async function firstPlayableData(itemId) {
   let visitor = null; try { visitor = await visitorData(); } catch (_) {}

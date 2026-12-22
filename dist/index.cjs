@@ -241,6 +241,7 @@ function parsePlayback({ data }) {
 var PLAYER_CLIENTS = [
   {
     label: "VISIONOS",
+    directOk: true,
     ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
     id: 101,
     client: { clientName: "VISIONOS", clientVersion: "1.02", deviceMake: "Apple", deviceModel: "RealityDevice17,1", osName: "visionOS", osVersion: "26.5.23O471" }
@@ -351,7 +352,7 @@ async function tryAll(itemId, parse, notes) {
     visitor = await visitorData();
   } catch (_) {
   }
-  let hls = null;
+  let hls = null, lastResort = null;
   for (const entry of PLAYER_CLIENTS) {
     let data = null;
     try {
@@ -360,14 +361,19 @@ async function tryAll(itemId, parse, notes) {
       notes.push(`${entry.label}: ${shortReason(null, error)}`);
       continue;
     }
+    let direct = null;
     try {
-      return { result: parse(data) };
+      direct = parse(data);
     } catch (_) {
-      notes.push(`${entry.label}: ${shortReason(data)}`);
-      if (!hls) hls = hlsFallback(data);
     }
+    if (direct && entry.directOk) return { result: direct };
+    const h = hlsFallback(data);
+    if (h && !hls) hls = h;
+    if (direct && !lastResort) lastResort = direct;
+    notes.push(`${entry.label}: ${direct ? "direct (needs PO token)" : ""}${h ? (direct ? "+" : "") + "HLS" : ""}${!direct && !h ? shortReason(data) : ""}`);
+    if (hls) return { result: hls };
   }
-  return { hls };
+  return { hls: lastResort };
 }
 async function resolveWithFallback(itemId, parse, { music = false } = {}) {
   const notes = [];
@@ -382,7 +388,7 @@ async function resolveWithFallback(itemId, parse, { music = false } = {}) {
       if (o.hls) return o.hls;
     }
   }
-  fail("unsupported", `YouTube blocked playback [v4.0.3] ${notes.join(" | ")}`.slice(0, 900));
+  fail("unsupported", `YouTube blocked playback [v4.0.4] ${notes.join(" | ")}`.slice(0, 900));
 }
 async function resolve({ itemId, options = {} }) {
   if (options.mode && options.mode !== "audio") fail("unsupported", "This source supports audio playback");
