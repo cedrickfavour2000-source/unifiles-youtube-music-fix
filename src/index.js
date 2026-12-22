@@ -177,7 +177,7 @@ export function parsePlayback({ data }) {
   return { url: format.url, mimeType: format.mimeType.split(";")[0],
     durationMs: Number.isSafeInteger(ms) ? ms : null, canDownload: true, expiresAt: expiresAt(format.url) };
 }
-// Patched by cedrickfavour2000-source (v4.0.2, 2026-12-22): try several InnerTube clients
+// Patched by cedrickfavour2000-source (v4.0.3, 2026-12-22): try several InnerTube clients
 // with visitorData, keep going on any non-OK status, and report every client's answer.
 const PLAYER_CLIENTS = [
   { label: "VISIONOS", ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15", id: 101,
@@ -195,20 +195,23 @@ const PLAYER_CLIENTS = [
 ];
 let cachedVisitor = null;
 async function visitorData() {
-  if (cachedVisitor) return cachedVisitor;
+  if (cachedVisitor !== null) return cachedVisitor || null;
+  cachedVisitor = ""; // best effort, fetched at most once, never throws
   try {
-    const data = await host.http.json({ url: "https://www.youtube.com/youtubei/v1/visitor_id", method: "POST",
+    const request = host.http.json({ url: "https://www.youtube.com/youtubei/v1/visitor_id", method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ context: { client: { clientName: "WEB", clientVersion: "2.20260708.00.00", hl: "en", gl: "US" } } }) });
+    const data = typeof setTimeout === "function"
+      ? await Promise.race([request, new Promise(done => setTimeout(() => done(null), 3000))])
+      : await request;
     const v = data?.responseContext?.visitorData;
     if (typeof v === "string" && v.length < 512) cachedVisitor = v;
   } catch (_) {}
   return cachedVisitor;
 }
 async function fetchPlayer(itemId, entry, visitor) {
-  const headers = { "Content-Type": "application/json", "User-Agent": entry.ua, "X-YouTube-Client-Name": String(entry.id), "X-YouTube-Client-Version": entry.client.clientVersion };
-  if (visitor) headers["X-Goog-Visitor-Id"] = visitor;
-  const client = { ...entry.client, hl: "en", gl: "US", userAgent: entry.ua };
+  const headers = { "Content-Type": "application/json", "User-Agent": entry.ua };
+  const client = { ...entry.client, hl: "en", gl: "US" };
   if (visitor) client.visitorData = visitor;
   return host.http.json({ url: "https://www.youtube.com/youtubei/v1/player", method: "POST", headers,
     body: JSON.stringify({ context: { client }, videoId: itemId, contentCheckOk: true, racyCheckOk: true,
@@ -244,7 +247,7 @@ async function counterparts(itemId) {
   } catch (_) { return []; }
 }
 async function tryAll(itemId, parse, notes) {
-  const visitor = await visitorData();
+  let visitor = null; try { visitor = await visitorData(); } catch (_) {}
   let hls = null;
   for (const entry of PLAYER_CLIENTS) {
     let data = null;
@@ -269,10 +272,10 @@ async function resolveWithFallback(itemId, parse, { music = false } = {}) {
       if (o.hls) return o.hls;
     }
   }
-  fail("unsupported", `YouTube blocked playback [v4.0.2] ${notes.join(" | ")}`.slice(0, 900));
+  fail("unsupported", `YouTube blocked playback [v4.0.3] ${notes.join(" | ")}`.slice(0, 900));
 }
 async function firstPlayableData(itemId) {
-  const visitor = await visitorData();
+  let visitor = null; try { visitor = await visitorData(); } catch (_) {}
   let last = null;
   for (const entry of PLAYER_CLIENTS) {
     try { const data = await fetchPlayer(itemId, entry, visitor); last = data; if (data?.playabilityStatus?.status === "OK") return data; } catch (_) {}

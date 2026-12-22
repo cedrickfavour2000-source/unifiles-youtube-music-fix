@@ -251,14 +251,16 @@ var PLAYER_CLIENTS = [
 ];
 var cachedVisitor = null;
 async function visitorData() {
-  if (cachedVisitor) return cachedVisitor;
+  if (cachedVisitor !== null) return cachedVisitor || null;
+  cachedVisitor = "";
   try {
-    const data = await host.http.json({
+    const request = host.http.json({
       url: "https://www.youtube.com/youtubei/v1/visitor_id",
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ context: { client: { clientName: "WEB", clientVersion: "2.20260708.00.00", hl: "en", gl: "US" } } })
     });
+    const data = typeof setTimeout === "function" ? await Promise.race([request, new Promise((done) => setTimeout(() => done(null), 3e3))]) : await request;
     const v = data?.responseContext?.visitorData;
     if (typeof v === "string" && v.length < 512) cachedVisitor = v;
   } catch (_) {
@@ -266,9 +268,8 @@ async function visitorData() {
   return cachedVisitor;
 }
 async function fetchPlayer(itemId, entry, visitor) {
-  const headers = { "Content-Type": "application/json", "User-Agent": entry.ua, "X-YouTube-Client-Name": String(entry.id), "X-YouTube-Client-Version": entry.client.clientVersion };
-  if (visitor) headers["X-Goog-Visitor-Id"] = visitor;
-  const client = { ...entry.client, hl: "en", gl: "US", userAgent: entry.ua };
+  const headers = { "Content-Type": "application/json", "User-Agent": entry.ua };
+  const client = { ...entry.client, hl: "en", gl: "US" };
   if (visitor) client.visitorData = visitor;
   return host.http.json({
     url: "https://www.youtube.com/youtubei/v1/player",
@@ -318,7 +319,11 @@ async function counterparts(itemId) {
   }
 }
 async function tryAll(itemId, parse, notes) {
-  const visitor = await visitorData();
+  let visitor = null;
+  try {
+    visitor = await visitorData();
+  } catch (_) {
+  }
   let hls = null;
   for (const entry of PLAYER_CLIENTS) {
     let data = null;
@@ -350,7 +355,7 @@ async function resolveWithFallback(itemId, parse, { music = false } = {}) {
       if (o.hls) return o.hls;
     }
   }
-  fail("unsupported", `YouTube blocked playback [v4.0.2] ${notes.join(" | ")}`.slice(0, 900));
+  fail("unsupported", `YouTube blocked playback [v4.0.3] ${notes.join(" | ")}`.slice(0, 900));
 }
 async function resolve({ itemId, options = {} }) {
   if (options.mode && options.mode !== "audio") fail("unsupported", "This source supports audio playback");
