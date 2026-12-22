@@ -1,7 +1,7 @@
 {
   "id": "youtube-music-fix",
-  "name": "YouTube Music (Fixed 4.0.5)",
-  "version": "4.0.5",
+  "name": "Jinn",
+  "version": "4.0.6",
   "apiVersion": 3,
   "capabilities": [
     "http"
@@ -28,6 +28,6 @@
     "lh3.googleusercontent.com",
     "yt3.googleusercontent.com"
   ],
-  "entry": "https://github.com/cedrickfavour2000-source/unifiles-youtube-music-fix/releases/download/v4.0.5/youtube.js",
-  "sha256": "742ff112e3f1af4d88546c1b4291e6886bc307f1f956495c61fe5fba6ab72a19"
+  "entry": "https://github.com/cedrickfavour2000-source/unifiles-youtube-music-fix/releases/download/v4.0.6/youtube.js",
+  "sha256": "3eb6970867f0f4be4e494e4fe4e5f25f9404d0ea13508547fa04127e7e346c23"
 }

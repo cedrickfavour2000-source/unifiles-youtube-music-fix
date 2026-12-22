@@ -177,7 +177,7 @@ export function parsePlayback({ data }) {
   return { url: format.url, mimeType: format.mimeType.split(";")[0],
     durationMs: Number.isSafeInteger(ms) ? ms : null, canDownload: true, expiresAt: expiresAt(format.url) };
 }
-// Patched by cedrickfavour2000-source (v4.0.5, 2026-12-22): try several InnerTube clients
+// Patched by cedrickfavour2000-source (v4.0.6, 2026-12-22): try several InnerTube clients
 // with visitorData, keep going on any non-OK status, and report every client's answer.
 const PLAYER_CLIENTS = [
   { label: "VIS", directOk: true, ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15", id: 101,
@@ -279,7 +279,7 @@ async function resolveWithFallback(itemId, parse, { music = false } = {}) {
       if (o.hls) return o.hls;
     }
   }
-  fail("unsupported", `[v4.0.5] ${notes.join(" ")} (BOT=network flagged)`.slice(0, 900));
+  fail("unsupported", `[v4.0.6] ${notes.join(" ")} (BOT=network flagged)`.slice(0, 900));
 }
 async function firstPlayableData(itemId) {
   let visitor = null; try { visitor = await visitorData(); } catch (_) {}

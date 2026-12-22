@@ -361,7 +361,7 @@ async function resolveWithFallback(itemId, parse, { music = false } = {}) {
       if (o.hls) return o.hls;
     }
   }
-  fail("unsupported", `[v4.0.5] ${notes.join(" ")} (BOT=network flagged)`.slice(0, 900));
+  fail("unsupported", `[v4.0.6] ${notes.join(" ")} (BOT=network flagged)`.slice(0, 900));
 }
 async function resolve({ itemId, options = {} }) {
   if (options.mode && options.mode !== "audio") fail("unsupported", "This source supports audio playback");
