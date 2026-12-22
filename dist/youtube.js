@@ -177,13 +177,52 @@ export function parsePlayback({ data }) {
   return { url: format.url, mimeType: format.mimeType.split(";")[0],
     durationMs: Number.isSafeInteger(ms) ? ms : null, canDownload: true, expiresAt: expiresAt(format.url) };
 }
+// Patched by cedrickfavour2000-source (2026-12-22): YouTube stopped returning direct
+// audio URLs to the plain ANDROID client. Try several InnerTube clients in turn.
+const PLAYER_CLIENTS = [
+  { ua: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+    client: { clientName: "ANDROID_VR", clientVersion: "1.65.10", deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32, osName: "Android", osVersion: "12L" } },
+  { ua: "com.google.ios.youtube/21.02.3 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+    client: { clientName: "IOS", clientVersion: "21.02.3", deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2.22D82" } },
+  { ua: "com.google.android.youtube/21.02.35 (Linux; U; Android 11) gzip",
+    client: { clientName: "ANDROID", clientVersion: "21.02.35", androidSdkVersion: 30, osName: "Android", osVersion: "11" } },
+  { ua: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+    client: { clientName: "TVHTML5_SIMPLY", clientVersion: "1.0" } },
+];
+async function fetchPlayer(itemId, entry) {
+  return host.http.json({ url: "https://www.youtube.com/youtubei/v1/player", method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": entry.ua },
+    body: JSON.stringify({ context: { client: { ...entry.client, hl: "en", gl: "US" } }, videoId: itemId, contentCheckOk: true, racyCheckOk: true }) });
+}
+function hlsFallback(data) {
+  const url = data?.streamingData?.hlsManifestUrl;
+  if (data?.playabilityStatus?.status !== "OK" || typeof url !== "string") return null;
+  const seconds = data.videoDetails?.lengthSeconds;
+  const ms = typeof seconds === "string" && /^\d+$/.test(seconds) ? Number(seconds) * 1000 : null;
+  return { url, mimeType: "application/x-mpegURL", durationMs: Number.isSafeInteger(ms) ? ms : null, canDownload: false, expiresAt: null };
+}
+async function resolveWithFallback(itemId, parse) {
+  let lastError = null, hls = null, firstOk = null;
+  for (const entry of PLAYER_CLIENTS) {
+    let data;
+    try { data = await fetchPlayer(itemId, entry); } catch (error) { lastError = error; continue; }
+    if (!firstOk && data?.playabilityStatus?.status === "OK") firstOk = data;
+    try { return parse(data); } catch (error) { lastError = error; if (!hls) hls = hlsFallback(data); }
+  }
+  if (hls) return hls;
+  throw lastError ?? new Error("YouTube playback failed");
+}
+async function firstPlayableData(itemId) {
+  let last = null;
+  for (const entry of PLAYER_CLIENTS) {
+    try { const data = await fetchPlayer(itemId, entry); last = data; if (data?.playabilityStatus?.status === "OK") return data; } catch (e) { last = last; }
+  }
+  return last ?? {};
+}
 export async function resolve({ itemId, options = {} }) {
   if (options.mode && options.mode !== "audio") fail("unsupported", "This source supports audio playback");
   videoId(itemId);
-  const data = await host.http.json({ url: "https://www.youtube.com/youtubei/v1/player", method: "POST",
-    headers: { "Content-Type": "application/json", "User-Agent": "com.google.android.youtube/21.02.35 (Linux; U; Android 11) gzip" },
-    body: JSON.stringify({ context: { client: { clientName: "ANDROID", clientVersion: "21.02.35", androidSdkVersion: 30, osName: "Android", osVersion: "11", hl: "en", gl: "US" } }, videoId: itemId, contentCheckOk: true, racyCheckOk: true }) });
-  return parsePlayback({ data });
+  return resolveWithFallback(itemId, data => parsePlayback({ data }));
 }
 
 export async function related({sourceInstanceId, itemId, cursor = null}) {

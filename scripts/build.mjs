@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const dist = path.join(root, 'dist');
 const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const manifest = JSON.parse(await readFile(path.join(root, 'plugin.json'), 'utf8'));
-if (pkg.version !== manifest.version || manifest.apiVersion !== 3 || manifest.id !== 'youtube-music') {
+if (pkg.version !== manifest.version || manifest.apiVersion !== 3 || manifest.id !== 'youtube-music-fix') {
   throw new Error('Package version and UniFiles API v3 manifest must agree');
 }
 if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== `v${pkg.version}`) {
@@ -38,7 +38,7 @@ await copyFile(path.join(root, 'plugin.json'), path.join(dist, 'youtube.json'));
 await copyFile(path.join(root, 'src/index.d.ts'), path.join(dist, 'index.d.ts'));
 const installation = {
   ...manifest,
-  entry: `https://github.com/monokaijs/unifiles-youtube-music/releases/download/v${pkg.version}/youtube.js`,
+  entry: `https://github.com/cedrickfavour2000-source/unifiles-youtube-music-fix/releases/download/v${pkg.version}/youtube.js`,
   sha256: createHash('sha256').update(await readFile(path.join(dist, 'youtube.js'))).digest('hex'),
 };
 const installationJson = `${JSON.stringify(installation, null, 2)}\n`;

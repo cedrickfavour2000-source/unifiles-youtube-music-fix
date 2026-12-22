@@ -143,13 +143,13 @@ test('installation manifest pins the published module and verifies its bytes', a
   const manifest = JSON.parse(document);
   const { entry, sha256, ...runtime } = manifest;
   assert.deepEqual(runtime, JSON.parse(await readFile(new URL('plugin.json', root), 'utf8')));
-  assert.equal(entry, `https://github.com/monokaijs/unifiles-youtube-music/releases/download/v${runtime.version}/youtube.js`);
+  assert.equal(entry, `https://github.com/cedrickfavour2000-source/unifiles-youtube-music-fix/releases/download/v${runtime.version}/youtube.js`);
   assert.equal(sha256, createHash('sha256').update(await readFile(new URL('dist/youtube.js', root))).digest('hex'));
 });
 
 
 test('Music episodes are playable audio rather than empty collections', () => {
-  const page = canonical.parsePage({sourceInstanceId:'youtube-music',data:{musicTwoRowItemRenderer:{
+  const page = canonical.parsePage({sourceInstanceId:'youtube-music-fix',data:{musicTwoRowItemRenderer:{
     title:{simpleText:'Episode'},subtitle:{simpleText:'5 min 47 sec • Artist'},navigationEndpoint:{browseEndpoint:{browseId:'MPEDGLNNsj42XJ0'}}
   }}});
   assert.equal(page.items[0].reference.itemId, 'GLNNsj42XJ0');
@@ -170,12 +170,12 @@ test('songs carry structured credits and a clean display line', () => {
     ],
     thumbnail: { thumbnails: [{ url: 'https://i.ytimg.com/vi/x/hq720.jpg' }] },
   } };
-  const item = canonical.parsePage({ sourceInstanceId: 'youtube-music', query: 'x', data: [song] }).items[0];
+  const item = canonical.parsePage({ sourceInstanceId: 'youtube-music-fix', query: 'x', data: [song] }).items[0];
   assert.equal(item.artist, 'Singer');
   assert.equal(item.album, 'Record');
   assert.equal(item.subtitle, 'Singer · Record');
   assert.equal(item.artworkAspect, 'wide');
-  const plain = canonical.parsePage({ sourceInstanceId: 'youtube-music', query: 'x', data: { musicTwoRowItemRenderer: {
+  const plain = canonical.parsePage({ sourceInstanceId: 'youtube-music-fix', query: 'x', data: { musicTwoRowItemRenderer: {
     title: { simpleText: 'Title' }, subtitle: { simpleText: 'Song • Singer - Topic • 1.2M views' }, navigationEndpoint: { watchEndpoint: { videoId: 'jNQXAC9IVRw' } },
   } } }).items[0];
   assert.equal(plain.artist, 'Singer');
@@ -189,7 +189,7 @@ test('playback states when its signed URL expires', () => {
 });
 
 test('joint credits stay whole and durations stay out of the display line', () => {
-  const item = canonical.parsePage({ sourceInstanceId: 'youtube-music', query: 'x', data: { musicTwoRowItemRenderer: {
+  const item = canonical.parsePage({ sourceInstanceId: 'youtube-music-fix', query: 'x', data: { musicTwoRowItemRenderer: {
     title: { simpleText: 'Title' }, subtitle: { runs: [{ text: 'A', navigationEndpoint: { browseEndpoint: { browseId: 'UCa' } } }, { text: ' & ' }, { text: 'B', navigationEndpoint: { browseEndpoint: { browseId: 'UCb' } } }, { text: ' • 3:21' }] },
     navigationEndpoint: { watchEndpoint: { videoId: 'jNQXAC9IVRw' } },
   } } }).items[0];

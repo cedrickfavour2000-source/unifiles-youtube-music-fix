@@ -1,7 +1,7 @@
 {
-  "id": "youtube-music",
-  "name": "YouTube Music",
-  "version": "4.0.0",
+  "id": "youtube-music-fix",
+  "name": "YouTube Music (Fixed)",
+  "version": "4.0.1",
   "apiVersion": 3,
   "capabilities": [
     "http"
