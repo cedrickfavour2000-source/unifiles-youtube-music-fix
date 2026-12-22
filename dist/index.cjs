@@ -240,28 +240,74 @@ function parsePlayback({ data }) {
 }
 var PLAYER_CLIENTS = [
   {
+    label: "VISIONOS",
+    ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+    id: 101,
+    client: { clientName: "VISIONOS", clientVersion: "1.02", deviceMake: "Apple", deviceModel: "RealityDevice17,1", osName: "visionOS", osVersion: "26.5.23O471" }
+  },
+  {
+    label: "ANDROID_VR",
     ua: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+    id: 28,
     client: { clientName: "ANDROID_VR", clientVersion: "1.65.10", deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32, osName: "Android", osVersion: "12L" }
   },
   {
-    ua: "com.google.ios.youtube/21.02.3 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-    client: { clientName: "IOS", clientVersion: "21.02.3", deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2.22D82" }
+    label: "IOS",
+    ua: "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+    id: 5,
+    client: { clientName: "IOS", clientVersion: "21.26.4", deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2.22D82" }
   },
   {
-    ua: "com.google.android.youtube/21.02.35 (Linux; U; Android 11) gzip",
-    client: { clientName: "ANDROID", clientVersion: "21.02.35", androidSdkVersion: 30, osName: "Android", osVersion: "11" }
+    label: "ANDROID",
+    ua: "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
+    id: 3,
+    client: { clientName: "ANDROID", clientVersion: "21.26.364", androidSdkVersion: 30, osName: "Android", osVersion: "11" }
   },
   {
+    label: "TV",
     ua: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+    id: 75,
     client: { clientName: "TVHTML5_SIMPLY", clientVersion: "1.0" }
+  },
+  {
+    label: "MWEB",
+    ua: "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)",
+    id: 2,
+    client: { clientName: "MWEB", clientVersion: "2.20260708.05.00" }
   }
 ];
-async function fetchPlayer(itemId, entry) {
+var cachedVisitor = null;
+async function visitorData() {
+  if (cachedVisitor) return cachedVisitor;
+  try {
+    const data = await host.http.json({
+      url: "https://www.youtube.com/youtubei/v1/visitor_id",
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ context: { client: { clientName: "WEB", clientVersion: "2.20260708.00.00", hl: "en", gl: "US" } } })
+    });
+    const v = data?.responseContext?.visitorData;
+    if (typeof v === "string" && v.length < 512) cachedVisitor = v;
+  } catch (_) {
+  }
+  return cachedVisitor;
+}
+async function fetchPlayer(itemId, entry, visitor) {
+  const headers = { "Content-Type": "application/json", "User-Agent": entry.ua, "X-YouTube-Client-Name": String(entry.id), "X-YouTube-Client-Version": entry.client.clientVersion };
+  if (visitor) headers["X-Goog-Visitor-Id"] = visitor;
+  const client = { ...entry.client, hl: "en", gl: "US", userAgent: entry.ua };
+  if (visitor) client.visitorData = visitor;
   return host.http.json({
     url: "https://www.youtube.com/youtubei/v1/player",
     method: "POST",
-    headers: { "Content-Type": "application/json", "User-Agent": entry.ua },
-    body: JSON.stringify({ context: { client: { ...entry.client, hl: "en", gl: "US" } }, videoId: itemId, contentCheckOk: true, racyCheckOk: true })
+    headers,
+    body: JSON.stringify({
+      context: { client },
+      videoId: itemId,
+      contentCheckOk: true,
+      racyCheckOk: true,
+      playbackContext: { contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS" } }
+    })
   });
 }
 function hlsFallback(data) {
@@ -271,31 +317,72 @@ function hlsFallback(data) {
   const ms = typeof seconds === "string" && /^\d+$/.test(seconds) ? Number(seconds) * 1e3 : null;
   return { url, mimeType: "application/x-mpegURL", durationMs: Number.isSafeInteger(ms) ? ms : null, canDownload: false, expiresAt: null };
 }
-async function resolveWithFallback(itemId, parse) {
-  let lastError = null, hls = null, firstOk = null;
+function shortReason(data, error) {
+  if (error && !data) return `ERR ${String(error.message ?? error).slice(0, 40)}`;
+  const st = data?.playabilityStatus?.status ?? "NO_STATUS";
+  if (st === "OK") return "OK but no direct link";
+  const r = String(data?.playabilityStatus?.reason ?? "").replace(/\s+/g, " ").slice(0, 40);
+  return r ? `${st} (${r})` : st;
+}
+async function counterparts(itemId) {
+  try {
+    const data = await host.http.json({
+      url: "https://music.youtube.com/youtubei/v1/next",
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Origin": "https://music.youtube.com" },
+      body: JSON.stringify({ videoId: itemId, context: { client: { clientName: "WEB_REMIX", clientVersion: "1.20261028.01.00", hl: "en", gl: "US" } } })
+    });
+    const found = /* @__PURE__ */ new Set();
+    const walk = (o, inCp) => {
+      if (!o || typeof o !== "object" || found.size > 3) return;
+      if (inCp && typeof o.videoId === "string" && /^[A-Za-z0-9_-]{11}$/.test(o.videoId) && o.videoId !== itemId) found.add(o.videoId);
+      for (const [k, v] of Object.entries(o)) walk(v, inCp || k === "counterpart");
+    };
+    walk(data, false);
+    return [...found].slice(0, 2);
+  } catch (_) {
+    return [];
+  }
+}
+async function tryAll(itemId, parse, notes) {
+  const visitor = await visitorData();
+  let hls = null;
   for (const entry of PLAYER_CLIENTS) {
-    let data;
+    let data = null;
     try {
-      data = await fetchPlayer(itemId, entry);
+      data = await fetchPlayer(itemId, entry, visitor);
     } catch (error) {
-      lastError = error;
+      notes.push(`${entry.label}: ${shortReason(null, error)}`);
       continue;
     }
-    if (!firstOk && data?.playabilityStatus?.status === "OK") firstOk = data;
     try {
-      return parse(data);
-    } catch (error) {
-      lastError = error;
+      return { result: parse(data) };
+    } catch (_) {
+      notes.push(`${entry.label}: ${shortReason(data)}`);
       if (!hls) hls = hlsFallback(data);
     }
   }
-  if (hls) return hls;
-  throw lastError ?? new Error("YouTube playback failed");
+  return { hls };
+}
+async function resolveWithFallback(itemId, parse, { music = false } = {}) {
+  const notes = [];
+  let out = await tryAll(itemId, parse, notes);
+  if (out.result) return out.result;
+  if (out.hls) return out.hls;
+  if (music) {
+    for (const alt of await counterparts(itemId)) {
+      notes.push(`alt ${alt}:`);
+      const o = await tryAll(alt, parse, notes);
+      if (o.result) return o.result;
+      if (o.hls) return o.hls;
+    }
+  }
+  fail("unsupported", `YouTube blocked playback [v4.0.2] ${notes.join(" | ")}`.slice(0, 900));
 }
 async function resolve({ itemId, options = {} }) {
   if (options.mode && options.mode !== "audio") fail("unsupported", "This source supports audio playback");
   videoId(itemId);
-  return resolveWithFallback(itemId, (data) => parsePlayback({ data }));
+  return resolveWithFallback(itemId, (data) => parsePlayback({ data }), { music: true });
 }
 async function related({ sourceInstanceId, itemId, cursor = null }) {
   return browse({ sourceInstanceId, parent: `related:${itemId}`, cursor });

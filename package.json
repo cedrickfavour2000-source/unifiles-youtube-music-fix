@@ -1,6 +1,6 @@
 {
   "name": "unifiles-youtube-music-fix",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "YouTube Music provider for the UniFiles JavaScript plugin API",
   "private": true,
   "type": "module",

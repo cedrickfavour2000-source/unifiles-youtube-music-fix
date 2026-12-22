@@ -82,6 +82,7 @@ for (const [name, provider, globals] of variants) {
   test(`${name}: browse and resolve use the native HTTP contract`, async () => {
     const requests = [];
     globals.host = { apiVersion: 1, http: { async json(request) {
+      if (request.url.endsWith('/visitor_id')) return { responseContext: { visitorData: 'CgtWSVNJVE9S' } };
       requests.push(request);
       return request.url.endsWith('/player') ? player({ adaptiveFormats: [{ mimeType: 'audio/mp4', url: 'https://r1.googlevideo.com/audio' }] }) : { rows: [track] };
     } } };
