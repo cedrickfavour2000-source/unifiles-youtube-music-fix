@@ -177,16 +177,16 @@ export function parsePlayback({ data }) {
   return { url: format.url, mimeType: format.mimeType.split(";")[0],
     durationMs: Number.isSafeInteger(ms) ? ms : null, canDownload: true, expiresAt: expiresAt(format.url) };
 }
-// Patched by cedrickfavour2000-source (v4.0.4, 2026-12-22): try several InnerTube clients
+// Patched by cedrickfavour2000-source (v4.0.5, 2026-12-22): try several InnerTube clients
 // with visitorData, keep going on any non-OK status, and report every client's answer.
 const PLAYER_CLIENTS = [
-  { label: "VISIONOS", directOk: true, ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15", id: 101,
+  { label: "VIS", directOk: true, ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15", id: 101,
     client: { clientName: "VISIONOS", clientVersion: "1.02", deviceMake: "Apple", deviceModel: "RealityDevice17,1", osName: "visionOS", osVersion: "26.5.23O471" } },
-  { label: "ANDROID_VR", ua: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", id: 28,
+  { label: "VR", ua: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", id: 28,
     client: { clientName: "ANDROID_VR", clientVersion: "1.65.10", deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32, osName: "Android", osVersion: "12L" } },
   { label: "IOS", ua: "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)", id: 5,
     client: { clientName: "IOS", clientVersion: "21.26.4", deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2.22D82" } },
-  { label: "ANDROID", ua: "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip", id: 3,
+  { label: "AND", ua: "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip", id: 3,
     client: { clientName: "ANDROID", clientVersion: "21.26.364", androidSdkVersion: 30, osName: "Android", osVersion: "11" } },
   { label: "TV", ua: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version", id: 75,
     client: { clientName: "TVHTML5_SIMPLY", clientVersion: "1.0" } },
@@ -225,11 +225,11 @@ function hlsFallback(data) {
   return { url, mimeType: "application/x-mpegURL", durationMs: Number.isSafeInteger(ms) ? ms : null, canDownload: false, expiresAt: null };
 }
 function shortReason(data, error) {
-  if (error && !data) return `ERR ${String(error.message ?? error).slice(0, 40)}`;
-  const st = data?.playabilityStatus?.status ?? "NO_STATUS";
-  if (st === "OK") return "OK but no direct link";
-  const r = String(data?.playabilityStatus?.reason ?? "").replace(/\s+/g, " ").slice(0, 40);
-  return r ? `${st} (${r})` : st;
+  if (error && !data) return "NET";
+  const st = data?.playabilityStatus?.status ?? "NONE";
+  const r = String(data?.playabilityStatus?.reason ?? "");
+  if (/bot/i.test(r)) return "BOT";
+  return { OK: "NOLINK", LOGIN_REQUIRED: "LOGIN", UNPLAYABLE: "UNPLAY", ERROR: "ERR", AGE_CHECK_REQUIRED: "AGE" }[st] ?? st.slice(0, 8);
 }
 async function counterparts(itemId) {
   // YouTube Music pairs songs (ATV) with music videos (OMV); try the other one if blocked.
@@ -254,14 +254,14 @@ async function tryAll(itemId, parse, notes) {
   let hls = null, lastResort = null;
   for (const entry of PLAYER_CLIENTS) {
     let data = null;
-    try { data = await fetchPlayer(itemId, entry, visitor); } catch (error) { notes.push(`${entry.label}: ${shortReason(null, error)}`); continue; }
+    try { data = await fetchPlayer(itemId, entry, visitor); } catch (error) { notes.push(`${entry.label}:${shortReason(null, error)}`); continue; }
     let direct = null;
     try { direct = parse(data); } catch (_) {}
     if (direct && entry.directOk) return { result: direct };
     const h = hlsFallback(data);
     if (h && !hls) hls = h;
     if (direct && !lastResort) lastResort = direct;
-    notes.push(`${entry.label}: ${direct ? "direct (needs PO token)" : ""}${h ? (direct ? "+" : "") + "HLS" : ""}${!direct && !h ? shortReason(data) : ""}`);
+    notes.push(`${entry.label}:${direct ? "POT" : ""}${h ? "HLS" : ""}${!direct && !h ? shortReason(data) : ""}`);
     if (hls) return { result: hls };
   }
   return { hls: lastResort };
@@ -273,13 +273,13 @@ async function resolveWithFallback(itemId, parse, { music = false } = {}) {
   if (out.hls) return out.hls;
   if (music) {
     for (const alt of await counterparts(itemId)) {
-      notes.push(`alt ${alt}:`);
+      notes.push("ALT");
       const o = await tryAll(alt, parse, notes);
       if (o.result) return o.result;
       if (o.hls) return o.hls;
     }
   }
-  fail("unsupported", `YouTube blocked playback [v4.0.4] ${notes.join(" | ")}`.slice(0, 900));
+  fail("unsupported", `[v4.0.5] ${notes.join(" ")} (BOT=network flagged)`.slice(0, 900));
 }
 async function firstPlayableData(itemId) {
   let visitor = null; try { visitor = await visitorData(); } catch (_) {}
