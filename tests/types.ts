@@ -1,4 +1,4 @@
-import { browse, resolve, parsePage, parsePlayback, type Host, type MediaPage, type ResolvedMedia } from 'unifiles-youtube-music';
+import { browse, resolve, parsePage, parsePlayback, type Host, type MediaPage, type ResolvedMedia } from 'unifiles-youtube-music-fix';
 const host: Host = { apiVersion: 2, http: { async json(request) { return JSON.parse(request.body ?? '{}'); } } };
 const page: Promise<MediaPage> = browse({ sourceInstanceId: 'youtube', query: 'Beethoven' });
 const session: Promise<ResolvedMedia> = resolve({ sourceInstanceId: 'youtube', itemId: 'jNQXAC9IVRw' });
