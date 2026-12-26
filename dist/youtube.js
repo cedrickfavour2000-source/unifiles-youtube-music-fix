@@ -18,7 +18,8 @@ function field(value, key) {
   return null;
 }
 function thumbnail(value) {
-  const url = field(value, "thumbnails")?.at(-1)?.url;
+  const list = value?.thumbnail?.thumbnails ?? value?.thumbnails ?? value?.image?.sources;
+  const url = (list ?? field(value, "thumbnails"))?.at(-1)?.url;
   return typeof url === "string" && url.startsWith("https://") ? url : null;
 }
 function duration(value) {
@@ -70,7 +71,7 @@ function renderer(value, source, index) {
     id: `${id}:${index}`, reference: { sourceInstanceId: source, itemId: id }, title, kind,
     subtitle: displayLine(subtitle, !!video), artist: video || kind === "album" ? artist : null, album: video ? album : null,
     artwork, artworkAspect: artwork?.includes("/hq720.") ? "wide" : "square", playable: !!video, resumePositionMs: 0,
-    durationMs: duration(subtitle?.split("•").at(-1)?.trim()) ?? duration(text(value.lengthText)) ?? duration(text(field(value.fixedColumns, "text")))
+    durationMs: duration(subtitle?.split("•").at(-1)?.trim()) ?? duration(text(value.lengthText)) ?? duration(text(value.fixedColumns?.[0]?.text ?? field(value.fixedColumns, "text")))
   };
 }
 const rowKeys = ["musicResponsiveListItemRenderer", "musicTwoRowItemRenderer", "playlistPanelVideoRenderer"];
@@ -96,7 +97,7 @@ function collect(value, source, items, credits = false) {
     }
     return;
   }
-  for (const child of Object.values(value)) collect(child, source, items, credits);
+  for (const [key, child] of Object.entries(value)) { if (!['menu', 'trackingParams', 'frameworkUpdates', 'header'].includes(key)) collect(child, source, items, credits); }
 }
 // Preserve YouTube's shelf titles and ordering without duplicating media entries on the wire.
 function collectShelves(value, source, items, sections, offset) {
@@ -109,7 +110,21 @@ function collectShelves(value, source, items, sections, offset) {
     if (items.length > start) sections.push({ title: title ?? "Explore", itemIds: items.slice(start).map((item, i) => `${item.reference.itemId}:${offset + start + i}`) });
     return;
   }
-  for (const child of Object.values(value)) collectShelves(child, source, items, sections, offset);
+  for (const [key, child] of Object.entries(value)) { if (!['menu', 'trackingParams', 'frameworkUpdates', 'header'].includes(key)) collectShelves(child, source, items, sections, offset); }
+}
+function continuationToken(data) {
+  const direct = data?.nextContinuationData?.continuation ?? data?.continuationCommand?.token;
+  if (typeof direct === "string" && direct) return direct;
+  for (const end of data?.onResponseEnd ?? []) {
+    const contents = end?.continuationContents;
+    if (!contents || typeof contents !== "object") continue;
+    for (const value of Object.values(contents)) {
+      if (typeof value?.continuation === "string" && value.continuation) return value.continuation;
+    }
+  }
+  const item = data?.contents?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+  if (typeof item === "string" && item) return item;
+  return field(data, "nextContinuationData")?.continuation ?? field(data, "continuationCommand")?.token;
 }
 // Pure parsers are exported for fixture-based conformance tests using the real runtime.
 export function parsePage({ data, sourceInstanceId, parent = null, query = null, cursor = null, offset = 0 }) {
@@ -124,8 +139,29 @@ export function parsePage({ data, sourceInstanceId, parent = null, query = null,
     if (sections.length && sections.length < 40 && items.length > start) sections.push({ title: "Artists & albums", itemIds: items.slice(start).map((item, i) => `${item.reference.itemId}:${offset + start + i}`) });
   }
   items.forEach((item, i) => { item.id = `${item.reference.itemId}:${offset + i}`; });
-  const token = field(data, "nextContinuationData")?.continuation ?? field(data, "continuationCommand")?.token;
+  const token = continuationToken(data);
   return { items, sections, nextCursor: token ? JSON.stringify({ parent, query, token, offset: offset + items.length }) : null };
+}
+
+const browseCache = new Map();
+const BROWSE_TTL_MS = 30000;
+function browseCacheKey(sourceInstanceId, parent, query, cursor) {
+  return `${hostKey()}|${sourceInstanceId ?? ""}|${parent ?? ""}|${query ?? ""}|${cursor ?? ""}`;
+}
+function browseCacheHit(key) {
+  const hit = browseCache.get(key);
+  if (!hit) return null;
+  if (hit.expires > Date.now()) return JSON.parse(hit.json);
+  browseCache.delete(key);
+  return null;
+}
+function browseCacheStore(key, page) {
+  if (browseCache.size >= 32) {
+    const now = Date.now();
+    for (const [k, v] of browseCache) if (v.expires > now) browseCache.delete(k);
+    while (browseCache.size >= 32) browseCache.delete(browseCache.keys().next().value);
+  }
+  browseCache.set(key, { expires: Date.now() + BROWSE_TTL_MS, json: JSON.stringify(page) });
 }
 export async function browse({ sourceInstanceId, parent = null, query = null, cursor = null }) {
   if (!query?.trim()) query = null;
@@ -151,6 +187,9 @@ export async function browse({ sourceInstanceId, parent = null, query = null, cu
     body = { browseId: id };
   }
   body.context = { client: { clientName: "WEB_REMIX", clientVersion: "1.20261028.01.00", hl: "en", gl: "US" } };
+  const cacheKey = browseCacheKey(sourceInstanceId, parent, query, cursor);
+  const cached = browseCacheHit(cacheKey);
+  if (cached) return cached;
   const data = await host.http.json({ url: `https://music.youtube.com/youtubei/v1/${endpoint}`, method: "POST",
     headers: { "Content-Type": "application/json", "Origin": "https://music.youtube.com" }, body: JSON.stringify(body) });
   const page = parsePage({ data, sourceInstanceId, parent, query, cursor, offset });
@@ -162,6 +201,7 @@ export async function browse({ sourceInstanceId, parent = null, query = null, cu
     page.items.unshift(...links);
     page.sections.unshift({title: "Explore", itemIds: links.map(item => item.id)});
   }
+  browseCacheStore(cacheKey, page);
   return page;
 }
 export function parsePlayback({ data }) {
@@ -177,8 +217,14 @@ export function parsePlayback({ data }) {
   return { url: format.url, mimeType: format.mimeType.split(";")[0],
     durationMs: Number.isSafeInteger(ms) ? ms : null, canDownload: true, expiresAt: expiresAt(format.url) };
 }
-// Patched by cedrickfavour2000-source (v4.0.6, 2026-12-22): try several InnerTube clients
-// with visitorData, keep going on any non-OK status, and report every client's answer.
+// Patched by cedrickfavour2000-source (v4.0.7, 2026-12-26): speed pass, visionOS first.
+// The speculative VISIONOS player call starts immediately with no visitor-data wait;
+// VR/IOS then race concurrently behind it (VISIONOS retried with visitorData if we got
+// one), and the AND/TV/MWEB tail stays sequential as fallback only. Player fetches are
+// memoised per item+client and resolve outcomes per item+options for 5 minutes with
+// in-flight dedup, so details() primes the cache resolve() reads instead of paying the
+// cascade twice. Browse pages get a 30s cache like Carrot's. Every cache key includes
+// the native host's identity, so a swapped/reloaded host can never serve stale entries.
 const PLAYER_CLIENTS = [
   { label: "VIS", directOk: true, ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15", id: 101,
     client: { clientName: "VISIONOS", clientVersion: "1.02", deviceMake: "Apple", deviceModel: "RealityDevice17,1", osName: "visionOS", osVersion: "26.5.23O471" } },
@@ -193,21 +239,43 @@ const PLAYER_CLIENTS = [
   { label: "MWEB", ua: "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)", id: 2,
     client: { clientName: "MWEB", clientVersion: "2.20260708.05.00" } },
 ];
+const hostIds = new WeakMap();
+let hostSeq = 0;
+function hostKey() {
+  try {
+    const h = host;
+    if (h && (typeof h === "object" || typeof h === "function")) {
+      let id = hostIds.get(h);
+      if (!id) { id = ++hostSeq; hostIds.set(h, id); }
+      return id;
+    }
+  } catch (_) {}
+  return 0;
+}
+function pruneCache(map, now) {
+  for (const [key, entry] of map) if (entry.expires > now) map.delete(key);
+  while (map.size > 120) map.delete(map.keys().next().value);
+}
 let cachedVisitor = null;
+let visitorPromise = null;
 async function visitorData() {
   if (cachedVisitor !== null) return cachedVisitor || null;
-  cachedVisitor = ""; // best effort, fetched at most once, never throws
-  try {
-    const request = host.http.json({ url: "https://www.youtube.com/youtubei/v1/visitor_id", method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ context: { client: { clientName: "WEB", clientVersion: "2.20260708.00.00", hl: "en", gl: "US" } } }) });
-    const data = typeof setTimeout === "function"
-      ? await Promise.race([request, new Promise(done => setTimeout(() => done(null), 3000))])
-      : await request;
-    const v = data?.responseContext?.visitorData;
-    if (typeof v === "string" && v.length < 512) cachedVisitor = v;
-  } catch (_) {}
-  return cachedVisitor;
+  if (visitorPromise) return visitorPromise;
+  visitorPromise = (async () => {
+    try {
+      const request = host.http.json({ url: "https://www.youtube.com/youtubei/v1/visitor_id", method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ context: { client: { clientName: "WEB", clientVersion: "2.20260708.00.00", hl: "en", gl: "US" } } }) });
+      const data = typeof setTimeout === "function"
+        ? await Promise.race([request, new Promise(done => setTimeout(() => done(null), 3000))])
+        : await request;
+      const v = data?.responseContext?.visitorData;
+      if (typeof v === "string" && v.length < 512) cachedVisitor = v;
+    } catch (_) {}
+    if (cachedVisitor === null) cachedVisitor = "";
+    return cachedVisitor || null;
+  })();
+  return visitorPromise;
 }
 async function fetchPlayer(itemId, entry, visitor) {
   const headers = { "Content-Type": "application/json", "User-Agent": entry.ua };
@@ -216,6 +284,19 @@ async function fetchPlayer(itemId, entry, visitor) {
   return host.http.json({ url: "https://www.youtube.com/youtubei/v1/player", method: "POST", headers,
     body: JSON.stringify({ context: { client }, videoId: itemId, contentCheckOk: true, racyCheckOk: true,
       playbackContext: { contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS" } } }) });
+}
+const PLAYER_TTL_MS = 5 * 60 * 1000;
+const playerFetchCache = new Map();
+function fetchPlayerCached(itemId, entry, visitor) {
+  const now = Date.now();
+  const key = `${hostKey()}|${itemId}|${entry.label}|${visitor || ""}`;
+  const hit = playerFetchCache.get(key);
+  if (hit && hit.expires > now) return hit.promise;
+  pruneCache(playerFetchCache, now);
+  const promise = fetchPlayer(itemId, entry, visitor);
+  playerFetchCache.set(key, { expires: now + PLAYER_TTL_MS, promise });
+  promise.catch(() => { if (playerFetchCache.get(key)?.promise === promise) playerFetchCache.delete(key); });
+  return promise;
 }
 function hlsFallback(data) {
   const url = data?.streamingData?.hlsManifestUrl;
@@ -247,24 +328,57 @@ async function counterparts(itemId) {
   } catch (_) { return []; }
 }
 // googlevideo refuses direct URLs from ANDROID_VR/IOS/ANDROID/MWEB without a PO token
-// (and the plugin API cannot pass the client's User-Agent to the player). So: VISIONOS direct
-// URLs (no PO token per yt-dlp), then any HLS manifest, then other direct URLs as a last resort.
+// (and the plugin API cannot pass the client's User-Agent to the player). So: VISIONOS
+// first (speculative, no visitor wait; direct URLs need no PO token per yt-dlp), then
+// the VR/IOS wave raced concurrently, then any HLS manifest, then the sequential tail,
+// then other direct URLs as a last resort. A direct VISIONOS result always wins over HLS.
+async function attempt(entry, itemId, visitor, parse, notes, state) {
+  let data = null;
+  try { data = await fetchPlayerCached(itemId, entry, visitor); } catch (error) { notes.push(`${entry.label}:${shortReason(null, error)}`); return; }
+  let direct = null;
+  try { direct = parse(data); } catch (_) {}
+  if (direct && entry.directOk) { state.result = direct; return; }
+  const h = hlsFallback(data);
+  if (h && !state.hls) state.hls = h;
+  if (direct && !state.lastResort) state.lastResort = direct;
+  notes.push(`${entry.label}:${direct ? "POT" : ""}${h ? "HLS" : ""}${!direct && !h ? shortReason(data) : ""}`);
+}
 async function tryAll(itemId, parse, notes) {
-  let visitor = null; try { visitor = await visitorData(); } catch (_) {}
-  let hls = null, lastResort = null;
-  for (const entry of PLAYER_CLIENTS) {
-    let data = null;
-    try { data = await fetchPlayer(itemId, entry, visitor); } catch (error) { notes.push(`${entry.label}:${shortReason(null, error)}`); continue; }
-    let direct = null;
-    try { direct = parse(data); } catch (_) {}
-    if (direct && entry.directOk) return { result: direct };
-    const h = hlsFallback(data);
-    if (h && !hls) hls = h;
-    if (direct && !lastResort) lastResort = direct;
-    notes.push(`${entry.label}:${direct ? "POT" : ""}${h ? "HLS" : ""}${!direct && !h ? shortReason(data) : ""}`);
-    if (hls) return { result: hls };
+  const state = { result: null, hls: null, lastResort: null };
+  const [visEntry] = PLAYER_CLIENTS;
+  const visitorPromise = visitorData();
+  await attempt(visEntry, itemId, null, parse, notes, state);
+  if (state.result) return { result: state.result };
+  if (state.hls) return { result: state.hls };
+  let visitor = null;
+  try { visitor = await visitorPromise; } catch (_) {}
+  const wave = [...(visitor ? [visEntry] : []), ...PLAYER_CLIENTS.slice(1, 3)];
+  await Promise.all(wave.map(entry => attempt(entry, itemId, visitor, parse, notes, state)));
+  if (state.result) return { result: state.result };
+  if (state.hls) return { result: state.hls };
+  for (const entry of PLAYER_CLIENTS.slice(3)) {
+    await attempt(entry, itemId, visitor, parse, notes, state);
+    if (state.result) return { result: state.result };
+    if (state.hls) return { result: state.hls };
   }
-  return { hls: lastResort };
+  return { hls: state.lastResort };
+}
+const resolveCache = new Map();
+function resolveKey(itemId, options) {
+  return `${hostKey()}|${itemId}|${JSON.stringify([options?.mode ?? null, options?.mediaIndex ?? null, options?.maxBitrateKbps ?? null, options?.videoCodecs ?? null, options?.audioCodecs ?? null, options?.containers ?? null])}`;
+}
+async function resolveCached(key, factory) {
+  const now = Date.now();
+  const hit = resolveCache.get(key);
+  if (hit && hit.expires > now) return { ...(await hit.promise) };
+  pruneCache(resolveCache, now);
+  const promise = factory();
+  resolveCache.set(key, { expires: now + PLAYER_TTL_MS, promise });
+  try { return { ...(await promise) }; }
+  catch (error) {
+    if (resolveCache.get(key)?.promise === promise) resolveCache.delete(key);
+    throw error;
+  }
 }
 async function resolveWithFallback(itemId, parse, { music = false } = {}) {
   const notes = [];
@@ -279,20 +393,43 @@ async function resolveWithFallback(itemId, parse, { music = false } = {}) {
       if (o.hls) return o.hls;
     }
   }
-  fail("unsupported", `[v4.0.6] ${notes.join(" ")} (BOT=network flagged)`.slice(0, 900));
+  fail("unsupported", `[v4.0.7] ${notes.join(" ")} (BOT=network flagged)`.slice(0, 900));
 }
 async function firstPlayableData(itemId) {
-  let visitor = null; try { visitor = await visitorData(); } catch (_) {}
+  const [visEntry] = PLAYER_CLIENTS;
+  const visitorPromise = visitorData();
   let last = null;
-  for (const entry of PLAYER_CLIENTS) {
-    try { const data = await fetchPlayer(itemId, entry, visitor); last = data; if (data?.playabilityStatus?.status === "OK") return data; } catch (_) {}
+  try {
+    const data = await fetchPlayerCached(itemId, visEntry, null);
+    last = data;
+    if (data?.playabilityStatus?.status === "OK") return data;
+  } catch (_) {}
+  let visitor = null;
+  try { visitor = await visitorPromise; } catch (_) {}
+  const wave = [...(visitor ? [visEntry] : []), ...PLAYER_CLIENTS.slice(1, 3)];
+  const results = await Promise.all(wave.map(async entry => {
+    try { return await fetchPlayerCached(itemId, entry, visitor); } catch (_) { return null; }
+  }));
+  for (const data of results) {
+    if (!data) continue;
+    last = data;
+    if (data.playabilityStatus?.status === "OK") return data;
+  }
+  for (const entry of PLAYER_CLIENTS.slice(3)) {
+    try {
+      const data = await fetchPlayerCached(itemId, entry, visitor);
+      if (!data) continue;
+      last = data;
+      if (data.playabilityStatus?.status === "OK") return data;
+    } catch (_) {}
   }
   return last ?? {};
 }
+
 export async function resolve({ itemId, options = {} }) {
   if (options.mode && options.mode !== "audio") fail("unsupported", "This source supports audio playback");
   videoId(itemId);
-  return resolveWithFallback(itemId, data => parsePlayback({ data }), { music: true });
+  return resolveCached(resolveKey(itemId, options), () => resolveWithFallback(itemId, data => parsePlayback({ data }), { music: true }));
 }
 
 export async function related({sourceInstanceId, itemId, cursor = null}) {

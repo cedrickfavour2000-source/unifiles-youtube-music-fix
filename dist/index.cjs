@@ -46,7 +46,8 @@ function field(value, key) {
   return null;
 }
 function thumbnail(value) {
-  const url = field(value, "thumbnails")?.at(-1)?.url;
+  const list = value?.thumbnail?.thumbnails ?? value?.thumbnails ?? value?.image?.sources;
+  const url = (list ?? field(value, "thumbnails"))?.at(-1)?.url;
   return typeof url === "string" && url.startsWith("https://") ? url : null;
 }
 function duration(value) {
@@ -102,7 +103,7 @@ function renderer(value, source, index) {
     artworkAspect: artwork?.includes("/hq720.") ? "wide" : "square",
     playable: !!video,
     resumePositionMs: 0,
-    durationMs: duration(subtitle?.split("•").at(-1)?.trim()) ?? duration(text(value.lengthText)) ?? duration(text(field(value.fixedColumns, "text")))
+    durationMs: duration(subtitle?.split("•").at(-1)?.trim()) ?? duration(text(value.lengthText)) ?? duration(text(value.fixedColumns?.[0]?.text ?? field(value.fixedColumns, "text")))
   };
 }
 var rowKeys = ["musicResponsiveListItemRenderer", "musicTwoRowItemRenderer", "playlistPanelVideoRenderer"];
@@ -136,7 +137,9 @@ function collect(value, source, items, credits2 = false) {
     }
     return;
   }
-  for (const child of Object.values(value)) collect(child, source, items, credits2);
+  for (const [key, child] of Object.entries(value)) {
+    if (!["menu", "trackingParams", "frameworkUpdates", "header"].includes(key)) collect(child, source, items, credits2);
+  }
 }
 function collectShelves(value, source, items, sections, offset) {
   if (!value || typeof value !== "object" || items.length >= 500 || sections.length >= 40) return;
@@ -148,7 +151,23 @@ function collectShelves(value, source, items, sections, offset) {
     if (items.length > start) sections.push({ title: title ?? "Explore", itemIds: items.slice(start).map((item, i) => `${item.reference.itemId}:${offset + start + i}`) });
     return;
   }
-  for (const child of Object.values(value)) collectShelves(child, source, items, sections, offset);
+  for (const [key, child] of Object.entries(value)) {
+    if (!["menu", "trackingParams", "frameworkUpdates", "header"].includes(key)) collectShelves(child, source, items, sections, offset);
+  }
+}
+function continuationToken(data) {
+  const direct = data?.nextContinuationData?.continuation ?? data?.continuationCommand?.token;
+  if (typeof direct === "string" && direct) return direct;
+  for (const end of data?.onResponseEnd ?? []) {
+    const contents = end?.continuationContents;
+    if (!contents || typeof contents !== "object") continue;
+    for (const value of Object.values(contents)) {
+      if (typeof value?.continuation === "string" && value.continuation) return value.continuation;
+    }
+  }
+  const item = data?.contents?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+  if (typeof item === "string" && item) return item;
+  return field(data, "nextContinuationData")?.continuation ?? field(data, "continuationCommand")?.token;
 }
 function parsePage({ data, sourceInstanceId, parent = null, query = null, cursor = null, offset = 0 }) {
   if (data.error) fail("connection_failed", `YouTube catalog error ${data.error.code}`);
@@ -164,8 +183,28 @@ function parsePage({ data, sourceInstanceId, parent = null, query = null, cursor
   items.forEach((item, i) => {
     item.id = `${item.reference.itemId}:${offset + i}`;
   });
-  const token = field(data, "nextContinuationData")?.continuation ?? field(data, "continuationCommand")?.token;
+  const token = continuationToken(data);
   return { items, sections, nextCursor: token ? JSON.stringify({ parent, query, token, offset: offset + items.length }) : null };
+}
+var browseCache = /* @__PURE__ */ new Map();
+var BROWSE_TTL_MS = 3e4;
+function browseCacheKey(sourceInstanceId, parent, query, cursor) {
+  return `${hostKey()}|${sourceInstanceId ?? ""}|${parent ?? ""}|${query ?? ""}|${cursor ?? ""}`;
+}
+function browseCacheHit(key) {
+  const hit = browseCache.get(key);
+  if (!hit) return null;
+  if (hit.expires > Date.now()) return JSON.parse(hit.json);
+  browseCache.delete(key);
+  return null;
+}
+function browseCacheStore(key, page) {
+  if (browseCache.size >= 32) {
+    const now = Date.now();
+    for (const [k, v] of browseCache) if (v.expires > now) browseCache.delete(k);
+    while (browseCache.size >= 32) browseCache.delete(browseCache.keys().next().value);
+  }
+  browseCache.set(key, { expires: Date.now() + BROWSE_TTL_MS, json: JSON.stringify(page) });
 }
 async function browse({ sourceInstanceId, parent = null, query = null, cursor = null }) {
   if (!query?.trim()) query = null;
@@ -196,6 +235,9 @@ async function browse({ sourceInstanceId, parent = null, query = null, cursor = 
     body = { browseId: id };
   }
   body.context = { client: { clientName: "WEB_REMIX", clientVersion: "1.20261028.01.00", hl: "en", gl: "US" } };
+  const cacheKey = browseCacheKey(sourceInstanceId, parent, query, cursor);
+  const cached = browseCacheHit(cacheKey);
+  if (cached) return cached;
   const data = await host.http.json({
     url: `https://music.youtube.com/youtubei/v1/${endpoint}`,
     method: "POST",
@@ -218,6 +260,7 @@ async function browse({ sourceInstanceId, parent = null, query = null, cursor = 
     page.items.unshift(...links);
     page.sections.unshift({ title: "Explore", itemIds: links.map((item) => item.id) });
   }
+  browseCacheStore(cacheKey, page);
   return page;
 }
 function parsePlayback({ data }) {
@@ -277,23 +320,49 @@ var PLAYER_CLIENTS = [
     client: { clientName: "MWEB", clientVersion: "2.20260708.05.00" }
   }
 ];
-var cachedVisitor = null;
-async function visitorData() {
-  if (cachedVisitor !== null) return cachedVisitor || null;
-  cachedVisitor = "";
+var hostIds = /* @__PURE__ */ new WeakMap();
+var hostSeq = 0;
+function hostKey() {
   try {
-    const request = host.http.json({
-      url: "https://www.youtube.com/youtubei/v1/visitor_id",
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ context: { client: { clientName: "WEB", clientVersion: "2.20260708.00.00", hl: "en", gl: "US" } } })
-    });
-    const data = typeof setTimeout === "function" ? await Promise.race([request, new Promise((done) => setTimeout(() => done(null), 3e3))]) : await request;
-    const v = data?.responseContext?.visitorData;
-    if (typeof v === "string" && v.length < 512) cachedVisitor = v;
+    const h = host;
+    if (h && (typeof h === "object" || typeof h === "function")) {
+      let id = hostIds.get(h);
+      if (!id) {
+        id = ++hostSeq;
+        hostIds.set(h, id);
+      }
+      return id;
+    }
   } catch (_) {
   }
-  return cachedVisitor;
+  return 0;
+}
+function pruneCache(map, now) {
+  for (const [key, entry] of map) if (entry.expires > now) map.delete(key);
+  while (map.size > 120) map.delete(map.keys().next().value);
+}
+var cachedVisitor = null;
+var visitorPromise = null;
+async function visitorData() {
+  if (cachedVisitor !== null) return cachedVisitor || null;
+  if (visitorPromise) return visitorPromise;
+  visitorPromise = (async () => {
+    try {
+      const request = host.http.json({
+        url: "https://www.youtube.com/youtubei/v1/visitor_id",
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ context: { client: { clientName: "WEB", clientVersion: "2.20260708.00.00", hl: "en", gl: "US" } } })
+      });
+      const data = typeof setTimeout === "function" ? await Promise.race([request, new Promise((done) => setTimeout(() => done(null), 3e3))]) : await request;
+      const v = data?.responseContext?.visitorData;
+      if (typeof v === "string" && v.length < 512) cachedVisitor = v;
+    } catch (_) {
+    }
+    if (cachedVisitor === null) cachedVisitor = "";
+    return cachedVisitor || null;
+  })();
+  return visitorPromise;
 }
 async function fetchPlayer(itemId, entry, visitor) {
   const headers = { "Content-Type": "application/json", "User-Agent": entry.ua };
@@ -311,6 +380,21 @@ async function fetchPlayer(itemId, entry, visitor) {
       playbackContext: { contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS" } }
     })
   });
+}
+var PLAYER_TTL_MS = 5 * 60 * 1e3;
+var playerFetchCache = /* @__PURE__ */ new Map();
+function fetchPlayerCached(itemId, entry, visitor) {
+  const now = Date.now();
+  const key = `${hostKey()}|${itemId}|${entry.label}|${visitor || ""}`;
+  const hit = playerFetchCache.get(key);
+  if (hit && hit.expires > now) return hit.promise;
+  pruneCache(playerFetchCache, now);
+  const promise = fetchPlayer(itemId, entry, visitor);
+  playerFetchCache.set(key, { expires: now + PLAYER_TTL_MS, promise });
+  promise.catch(() => {
+    if (playerFetchCache.get(key)?.promise === promise) playerFetchCache.delete(key);
+  });
+  return promise;
 }
 function hlsFallback(data) {
   const url = data?.streamingData?.hlsManifestUrl;
@@ -346,34 +430,68 @@ async function counterparts(itemId) {
     return [];
   }
 }
-async function tryAll(itemId, parse, notes) {
-  let visitor = null;
+async function attempt(entry, itemId, visitor, parse, notes, state) {
+  let data = null;
   try {
-    visitor = await visitorData();
+    data = await fetchPlayerCached(itemId, entry, visitor);
+  } catch (error) {
+    notes.push(`${entry.label}:${shortReason(null, error)}`);
+    return;
+  }
+  let direct = null;
+  try {
+    direct = parse(data);
   } catch (_) {
   }
-  let hls = null, lastResort = null;
-  for (const entry of PLAYER_CLIENTS) {
-    let data = null;
-    try {
-      data = await fetchPlayer(itemId, entry, visitor);
-    } catch (error) {
-      notes.push(`${entry.label}:${shortReason(null, error)}`);
-      continue;
-    }
-    let direct = null;
-    try {
-      direct = parse(data);
-    } catch (_) {
-    }
-    if (direct && entry.directOk) return { result: direct };
-    const h = hlsFallback(data);
-    if (h && !hls) hls = h;
-    if (direct && !lastResort) lastResort = direct;
-    notes.push(`${entry.label}:${direct ? "POT" : ""}${h ? "HLS" : ""}${!direct && !h ? shortReason(data) : ""}`);
-    if (hls) return { result: hls };
+  if (direct && entry.directOk) {
+    state.result = direct;
+    return;
   }
-  return { hls: lastResort };
+  const h = hlsFallback(data);
+  if (h && !state.hls) state.hls = h;
+  if (direct && !state.lastResort) state.lastResort = direct;
+  notes.push(`${entry.label}:${direct ? "POT" : ""}${h ? "HLS" : ""}${!direct && !h ? shortReason(data) : ""}`);
+}
+async function tryAll(itemId, parse, notes) {
+  const state = { result: null, hls: null, lastResort: null };
+  const [visEntry] = PLAYER_CLIENTS;
+  const visitorPromise2 = visitorData();
+  await attempt(visEntry, itemId, null, parse, notes, state);
+  if (state.result) return { result: state.result };
+  if (state.hls) return { result: state.hls };
+  let visitor = null;
+  try {
+    visitor = await visitorPromise2;
+  } catch (_) {
+  }
+  const wave = [...visitor ? [visEntry] : [], ...PLAYER_CLIENTS.slice(1, 3)];
+  await Promise.all(wave.map((entry) => attempt(entry, itemId, visitor, parse, notes, state)));
+  if (state.result) return { result: state.result };
+  if (state.hls) return { result: state.hls };
+  for (const entry of PLAYER_CLIENTS.slice(3)) {
+    await attempt(entry, itemId, visitor, parse, notes, state);
+    if (state.result) return { result: state.result };
+    if (state.hls) return { result: state.hls };
+  }
+  return { hls: state.lastResort };
+}
+var resolveCache = /* @__PURE__ */ new Map();
+function resolveKey(itemId, options) {
+  return `${hostKey()}|${itemId}|${JSON.stringify([options?.mode ?? null, options?.mediaIndex ?? null, options?.maxBitrateKbps ?? null, options?.videoCodecs ?? null, options?.audioCodecs ?? null, options?.containers ?? null])}`;
+}
+async function resolveCached(key, factory) {
+  const now = Date.now();
+  const hit = resolveCache.get(key);
+  if (hit && hit.expires > now) return { ...await hit.promise };
+  pruneCache(resolveCache, now);
+  const promise = factory();
+  resolveCache.set(key, { expires: now + PLAYER_TTL_MS, promise });
+  try {
+    return { ...await promise };
+  } catch (error) {
+    if (resolveCache.get(key)?.promise === promise) resolveCache.delete(key);
+    throw error;
+  }
 }
 async function resolveWithFallback(itemId, parse, { music = false } = {}) {
   const notes = [];
@@ -388,12 +506,12 @@ async function resolveWithFallback(itemId, parse, { music = false } = {}) {
       if (o.hls) return o.hls;
     }
   }
-  fail("unsupported", `[v4.0.6] ${notes.join(" ")} (BOT=network flagged)`.slice(0, 900));
+  fail("unsupported", `[v4.0.7] ${notes.join(" ")} (BOT=network flagged)`.slice(0, 900));
 }
 async function resolve({ itemId, options = {} }) {
   if (options.mode && options.mode !== "audio") fail("unsupported", "This source supports audio playback");
   videoId(itemId);
-  return resolveWithFallback(itemId, (data) => parsePlayback({ data }), { music: true });
+  return resolveCached(resolveKey(itemId, options), () => resolveWithFallback(itemId, (data) => parsePlayback({ data }), { music: true }));
 }
 async function related({ sourceInstanceId, itemId, cursor = null }) {
   return browse({ sourceInstanceId, parent: `related:${itemId}`, cursor });
